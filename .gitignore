@@ -1,0 +1,17 @@
+.idea
+__pycache__/
+.vscode
+*.py[cod]
+*$py.class
+venv
+env
+venv/
+env/
+db.sqlite3
+dump.rdb
+debug.log
+.DS_Store
+Thumbs.db
+dump.rdb
+.env
+bot_websocket.py

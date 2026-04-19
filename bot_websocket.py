@@ -6,7 +6,6 @@ import logging
 import aiohttp
 import re
 import uuid
-from typing import Optional, Dict
 from datetime import datetime
 import os
 from pathlib import Path
@@ -15,162 +14,198 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Настройка логирования
-LOG_DIR = Path("/app/logs")
-LOG_DIR.mkdir(exist_ok=True, parents=True)
-
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler(LOG_DIR / "bot.log"),
-        logging.StreamHandler()
-    ]
+    format='%(asctime)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
+# Список User-Agent для ротации
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/119.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36"
+]
 
-class VKWebSocketPlayer:
-    """Эмуляция веб-плеера ВКонтакте"""
+def load_proxies():
+    """Загрузка прокси из файла"""
+    proxies = []
+    proxy_file = Path("proxy.txt")
     
+    if not proxy_file.exists():
+        logger.warning("Файл proxy.txt не найден, работаем без прокси")
+        return proxies
+    
+    try:
+        with open(proxy_file, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#'):
+                    if not line.startswith(('http://', 'https://', 'socks4://', 'socks5://')):
+                        line = f"http://{line}"
+                    proxies.append(line)
+        
+        logger.info(f"✅ Загружено {len(proxies)} прокси")
+        return proxies
+    except Exception as e:
+        logger.error(f"Ошибка загрузки прокси: {e}")
+        return []
+
+
+class VKMusicBot:
     def __init__(self, access_token: str, user_id: int):
         self.access_token = access_token
         self.user_id = user_id
-        self.player_init_id = str(uuid.uuid4())
-        self.session_id = random.randint(1000000, 9999999)
+        self.proxies = load_proxies()
+        self.working_proxies = []
+        self.failed_proxies = set()
         
-    async def get_track_info_by_url(self, track_url: str) -> Optional[Dict]:
-        """
-        Получение информации о треке через прямой парсинг страницы
-        Это работает, даже если API не отвечает
-        """
-        try:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3"
-            }
+        # Куки для обхода защиты (возьмите из браузера!)
+        self.cookies = {
+            'remixlang': '0',
+            'remixstid': '...',  # Нужно взять из браузера
+        }
+    
+    def get_random_proxy(self):
+        """Получить случайный прокси"""
+        if self.proxies:
+            available = [p for p in self.proxies if p not in self.failed_proxies]
+            if available:
+                return random.choice(available)
+            return random.choice(self.proxies)
+        return None
+    
+    def get_random_user_agent(self):
+        """Получить случайный User-Agent"""
+        return random.choice(USER_AGENTS)
+    
+    async def get_track_info(self, track_url: str):
+        """Получить информацию о треке"""
+        
+        # ПЕРВАЯ ПОПЫТКА - БЕЗ ПРОКСИ
+        logger.info("🌐 Попытка 1 БЕЗ прокси")
+        
+        track = await self._fetch_track_info(track_url, None)
+        if track:
+            return track
+        
+        # ЕСЛИ НЕ ПОЛУЧИЛОСЬ - ПРОБУЕМ С ПРОКСИ
+        logger.info("⚠️ Без прокси не получилось, пробуем с прокси...")
+        
+        for attempt in range(2, 6):
+            proxy = self.get_random_proxy()
+            if not proxy:
+                break
+                
+            logger.info(f"🌐 Попытка {attempt} с прокси: {proxy[:50]}...")
             
-            async with aiohttp.ClientSession() as session:
-                async with session.get(track_url, headers=headers) as response:
+            track = await self._fetch_track_info(track_url, proxy)
+            if track:
+                self.working_proxies.append(proxy)
+                return track
+            else:
+                self.failed_proxies.add(proxy)
+        
+        logger.error("❌ ВСЕ ПОПЫТКИ ИСЧЕРПАНЫ")
+        return None
+    
+    async def _fetch_track_info(self, track_url: str, proxy: str = None):
+        """Внутренний метод для получения информации о треке"""
+        headers = {
+            "User-Agent": self.get_random_user_agent(),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Host": "vk.com",
+            "Connection": "keep-alive",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Cache-Control": "max-age=0"
+        }
+        
+        connector = aiohttp.TCPConnector(ssl=False)
+        timeout = aiohttp.ClientTimeout(total=20)
+        
+        try:
+            async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+                async with session.get(
+                    track_url, 
+                    headers=headers, 
+                    proxy=proxy, 
+                    ssl=False, 
+                    allow_redirects=True,
+                    cookies=self.cookies  # Добавляем куки
+                ) as response:
+                    logger.info(f"HTTP Статус: {response.status}")
+                    
                     if response.status == 200:
                         html = await response.text()
                         
-                        # Ищем данные трека в HTML
-                        # Вариант 1: Поиск в meta-тегах
+                        # Проверяем на ошибки
+                        if "У вас большие запросы" in html:
+                            logger.warning("VK вернул страницу с ошибкой 'У вас большие запросы'")
+                            return None
+                        
+                        if "1003" in html or "Direct IP access" in html:
+                            logger.warning("Cloudflare блокирует запрос")
+                            return None
+                        
+                        # Парсим title
                         title_match = re.search(r'<title>([^<]+)</title>', html)
-                        if title_match:
-                            title = title_match.group(1)
-                            # Очищаем от лишнего
-                            title = title.replace('：在线听', '').replace('ВКонтакте', '').strip()
-                            
-                            # Парсим исполнителя и название
-                            parts = title.split('：')
-                            if len(parts) >= 2:
-                                artist = parts[0].strip()
-                                track_name = parts[1].strip()
-                            elif ' - ' in title:
-                                artist, track_name = title.split(' - ', 1)
+                        if not title_match:
+                            logger.error("Не найден title")
+                            return None
+                        
+                        title = title_match.group(1)
+                        title = title.replace('ВКонтакте', '').replace('| VK', '').replace('слушать онлайн', '').strip()
+                        
+                        # Извлекаем исполнителя и название
+                        if ' - ' in title:
+                            artist, track_name = title.split(' - ', 1)
+                        elif '—' in title:
+                            artist, track_name = title.split('—', 1)
+                        elif '–' in title:
+                            artist, track_name = title.split('–', 1)
+                        else:
+                            # Пробуем найти исполнителя в HTML
+                            artist_match = re.search(r'data-testid="MusicAudio_Author"[^>]*>.*?<a[^>]*>([^<]+)</a>', html, re.DOTALL)
+                            if artist_match:
+                                artist = artist_match.group(1).strip()
+                                track_name = title
                             else:
                                 artist = "Unknown"
                                 track_name = title
-                            
-                            # Ищем длительность
-                            duration_match = re.search(r'"duration":(\d+)', html)
-                            duration = int(duration_match.group(1)) if duration_match else 180
-                            
-                            # Ищем ID трека
-                            id_match = re.search(r'"id":(\d+),.*?"owner_id":(-?\d+)', html)
-                            if id_match:
-                                track_id_num = id_match.group(1)
-                                owner_id = id_match.group(2)
-                                full_id = f"{owner_id}_{track_id_num}"
-                            else:
-                                # Извлекаем из URL
-                                url_match = re.search(r'audio(-?\d+_\d+)', track_url)
-                                full_id = url_match.group(1) if url_match else "unknown"
-                            
-                            track_info = {
-                                "id": full_id,
-                                "owner_id": int(owner_id) if 'owner_id' in locals() else 0,
-                                "track_id": int(track_id_num) if 'track_id_num' in locals() else 0,
-                                "artist": artist,
-                                "title": track_name,
-                                "duration": duration,
-                                "url": track_url
-                            }
-                            
-                            logger.info(f"✅ Трек найден: {artist} - {track_name} ({duration} сек)")
-                            return track_info
-                    
-                    logger.error(f"HTTP {response.status} при получении страницы")
-                    return None
-                    
+                        
+                        # Длительность
+                        duration_match = re.search(r'"duration":(\d+)', html)
+                        duration = int(duration_match.group(1)) if duration_match else 180
+                        
+                        # ID трека
+                        audio_id_match = re.search(r'audio(-?\d+_\d+)', track_url)
+                        track_id = audio_id_match.group(1) if audio_id_match else "unknown"
+                        
+                        logger.info(f"✅ Трек найден: {artist} - {track_name}")
+                        return {
+                            "id": track_id,
+                            "artist": artist.strip(),
+                            "title": track_name.strip(),
+                            "duration": duration
+                        }
+                    else:
+                        logger.warning(f"HTTP {response.status}")
+                        return None
+                        
         except Exception as e:
-            logger.error(f"Ошибка получения информации о треке: {e}")
+            logger.error(f"Ошибка: {e}")
             return None
     
-    async def get_track_info_by_id(self, track_id: str) -> Optional[Dict]:
-        """
-        Получение информации о треке по ID через альтернативный API
-        """
-        # Пробуем через execute метод
-        url = "https://api.vk.com/method/execute"
-        
-        # Используем execute для получения аудио
-        code = f"""
-        var audio = API.audio.getById({{audio_ids: "{track_id}"}});
-        return audio;
-        """
-        
-        params = {
-            "code": code,
-            "access_token": self.access_token,
-            "v": "5.131"
-        }
-        
-        async with aiohttp.ClientSession() as session:
-            try:
-                async with session.get(url, params=params) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        if "response" in data and data["response"]:
-                            track = data["response"][0]
-                            return {
-                                "id": track_id,
-                                "owner_id": track.get("owner_id"),
-                                "track_id": track.get("id"),
-                                "artist": track.get("artist"),
-                                "title": track.get("title"),
-                                "duration": track.get("duration", 180),
-                                "url": f"https://vk.com/audio{track_id}"
-                            }
-            except Exception as e:
-                logger.debug(f"Execute метод не сработал: {e}")
-        
-        return None
-    
-    async def get_track_info(self, track_input: str) -> Optional[Dict]:
-        """
-        Получение информации о треке (автоматически выбирает метод)
-        """
-        # Если это URL, парсим страницу
-        if track_input.startswith("http"):
-            return await self.get_track_info_by_url(track_input)
-        else:
-            # Если это ID, пробуем через API
-            return await self.get_track_info_by_id(track_input)
-    
-    async def send_playback_stats(self, track_id: str, position: int, duration: int):
-        """Отправка статистики прослушивания через XHR_STATS"""
-        stats_url = "https://vk.com/al_audio.php"
-        
-        listen_events = [
-            {
-                "t": position,
-                "type": "play",
-                "ts": int(datetime.now().timestamp() * 1000)
-            }
-        ]
+    async def send_stats(self, track_id: str, position: int, duration: int, player_id: str):
+        """Отправить статистику прослушивания"""
+        url = "https://vk.com/al_audio.php"
         
         data = {
             "act": "stats",
@@ -178,8 +213,12 @@ class VKWebSocketPlayer:
             "audio": track_id,
             "duration": duration,
             "position": position,
-            "listen_events": json.dumps(listen_events),
-            "player_init_id": self.player_init_id,
+            "listen_events": json.dumps([{
+                "t": position,
+                "type": "play",
+                "ts": int(datetime.now().timestamp() * 1000)
+            }]),
+            "player_init_id": player_id,
             "ref": "audio_playlist",
             "source": "direct",
             "track_length": duration,
@@ -187,120 +226,109 @@ class VKWebSocketPlayer:
         }
         
         headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+            "User-Agent": self.get_random_user_agent(),
             "X-Requested-With": "XMLHttpRequest",
             "Referer": "https://vk.com/audios",
-            "Origin": "https://vk.com",
-            "Content-Type": "application/x-www-form-urlencoded"
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": "https://vk.com"
         }
         
-        async with aiohttp.ClientSession() as session:
-            try:
-                async with session.post(stats_url, data=data, headers=headers) as response:
+        proxy = self.get_random_proxy() if self.proxies else None
+        
+        try:
+            connector = aiohttp.TCPConnector(ssl=False)
+            async with aiohttp.ClientSession(connector=connector) as session:
+                async with session.post(
+                    url, 
+                    data=data, 
+                    headers=headers, 
+                    proxy=proxy, 
+                    ssl=False,
+                    cookies=self.cookies
+                ) as response:
                     if response.status == 200:
-                        logger.debug(f"📊 Статистика: {position}/{duration} сек")
+                        text = await response.text()
+                        # Проверяем ответ
+                        if '"error"' in text:
+                            logger.warning(f"Stats error in response: {text[:100]}")
+                            return False
                         return True
                     else:
-                        logger.warning(f"HTTP {response.status} при отправке статистики")
+                        logger.warning(f"Stats HTTP {response.status}")
                         return False
-            except Exception as e:
-                logger.error(f"Ошибка отправки статистики: {e}")
-                return False
+        except Exception as e:
+            logger.debug(f"Stats error: {e}")
+            return False
     
-    async def emulate_playback(self, track_id: str, track_duration: int, track_name: str):
-        """Эмуляция прослушивания"""
-        # Слушаем от 30 до 60 секунд или до конца трека
-        listen_duration = min(track_duration, random.randint(30, 60))
+    async def play_track(self, track_url: str, play_num: int, total: int):
+        """Воспроизвести трек"""
+        player_id = str(uuid.uuid4())
         
-        logger.info(f"🎵 Начинаем прослушивание: {track_name}")
-        logger.info(f"⏱️ Длительность: {listen_duration}/{track_duration} сек")
+        logger.info(f"🎵 [{play_num}/{total}] Получаем информацию о треке...")
         
-        # Отправляем статистику каждые 10 секунд
-        for position in range(10, listen_duration + 1, 10):
-            await asyncio.sleep(10)
-            success = await self.send_playback_stats(track_id, position, track_duration)
-            
-            if success:
-                logger.info(f"📈 Прогресс: {position}/{track_duration} сек")
-            else:
-                logger.warning(f"⚠️ Проблема на {position} сек")
-        
-        # Финальная статистика
-        await self.send_playback_stats(track_id, listen_duration, track_duration)
-        logger.info(f"✅ Прослушивание завершено!")
-        return True
-    
-    async def play_track(self, track_input: str) -> bool:
-        """Воспроизведение трека по URL или ID"""
-        logger.info(f"Обработка: {track_input}")
-        
-        # Получаем информацию о треке
-        track_info = await self.get_track_info(track_input)
-        if not track_info:
-            logger.error("❌ Не удалось получить информацию о треке")
+        track = await self.get_track_info(track_url)
+        if not track:
+            logger.error(f"❌ [{play_num}/{total}] Не удалось получить информацию")
             return False
         
-        track_id = track_info.get("id")
-        duration = track_info.get("duration", 180)
-        track_name = f"{track_info.get('artist')} - {track_info.get('title')}"
+        logger.info(f"📀 [{play_num}/{total}] {track['artist']} - {track['title']}")
         
-        # Эмулируем прослушивание
-        return await self.emulate_playback(track_id, duration, track_name)
+        listen_time = min(track['duration'], random.randint(30, 60))
+        logger.info(f"⏱️ [{play_num}/{total}] Слушаем {listen_time} сек...")
+        
+        success_count = 0
+        for position in range(10, listen_time + 1, 10):
+            await asyncio.sleep(10)
+            success = await self.send_stats(track['id'], position, track['duration'], player_id)
+            if success:
+                success_count += 1
+                logger.info(f"📈 [{play_num}/{total}] Прогресс: {position}/{track['duration']} сек")
+        
+        await self.send_stats(track['id'], listen_time, track['duration'], player_id)
+        
+        if success_count > 0:
+            logger.info(f"✅ [{play_num}/{total}] Прослушивание завершено! (отправлено {success_count} статусов)")
+            return True
+        else:
+            logger.warning(f"⚠️ [{play_num}/{total}] Статистика не отправлена")
+            return False
 
 
 async def main():
-    """Основная функция"""
-    print("=" * 60)
-    print("🎵 VK MUSIC BOT - ЭМУЛЯЦИЯ ПЛЕЕРА")
-    print("=" * 60)
+    print("=" * 50)
+    print("🎵 VK MUSIC BOT")
+    print("=" * 50)
     
-    if os.getenv("INTERACTIVE", "true").lower() == "true":
-        # Интерактивный режим
-        access_token = input("\n🔑 Введите access_token: ").strip()
-        user_id = int(input("👤 Введите VK ID: ").strip())
-        track_input = input("🎵 Введите URL трека: ").strip()
-        plays = int(input("🔢 Количество прослушиваний: ").strip())
-        delay = int(input("⏱️ Задержка (сек): ").strip() or "60")
-    else:
-        # Режим из .env
-        access_token = os.getenv("VK_ACCESS_TOKEN")
-        user_id = int(os.getenv("VK_USER_ID", "0"))
-        track_input = os.getenv("TRACK_URL")
-        plays = int(os.getenv("PLAYS_COUNT", "3"))
-        delay = int(os.getenv("PLAY_DELAY", "60"))
+    access_token = os.getenv("VK_ACCESS_TOKEN")
+    user_id = os.getenv("VK_USER_ID")
+    track_url = os.getenv("TRACK_URL")
+    plays = int(os.getenv("PLAYS_COUNT", "3"))
+    delay = int(os.getenv("PLAY_DELAY", "60"))
     
-    if not access_token or not user_id or not track_input:
-        logger.error("❌ Настройте .env: VK_ACCESS_TOKEN, VK_USER_ID, TRACK_URL")
-        print("\n📝 Пример .env:")
-        print("VK_ACCESS_TOKEN=vk1.a.ваш_токен")
-        print("VK_USER_ID=472750744")
-        print("TRACK_URL=https://vk.com/audio-2001669249_129669249")
-        print("PLAYS_COUNT=5")
-        print("PLAY_DELAY=60")
+    if not access_token or not user_id or not track_url:
+        print("❌ Ошибка: Проверьте .env файл")
         return
     
-    bot = VKWebSocketPlayer(access_token, user_id)
+    bot = VKMusicBot(access_token, int(user_id))
+    
+    print(f"🎯 Трек: {track_url}")
+    print(f"🔢 Прослушиваний: {plays}")
+    print(f"⏱️ Задержка: {delay} сек")
+    print("=" * 50)
     
     for i in range(plays):
         logger.info(f"\n{'='*40}")
-        logger.info(f"📀 Прослушивание {i+1}/{plays}")
-        logger.info(f"{'='*40}")
         
-        success = await bot.play_track(track_input)
-        
-        if success:
-            logger.info(f"✅ Прослушивание {i+1} засчитано!")
-        else:
-            logger.error(f"❌ Ошибка при прослушивании {i+1}")
+        success = await bot.play_track(track_url, i+1, plays)
         
         if i < plays - 1:
-            actual_delay = delay + random.randint(-10, 30)
-            logger.info(f"⏳ Ожидание {actual_delay} сек...")
-            await asyncio.sleep(actual_delay)
+            wait_time = delay + random.randint(-10, 30)
+            logger.info(f"⏳ Ждем {wait_time} сек...")
+            await asyncio.sleep(wait_time)
     
-    print("\n" + "=" * 60)
-    print("🏁 НАКРУТКА ЗАВЕРШЕНА!")
-    print("=" * 60)
+    print("\n" + "=" * 50)
+    print("🏁 ГОТОВО!")
+    print("=" * 50)
 
 
 if __name__ == "__main__":

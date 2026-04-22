@@ -1,21 +1,10 @@
-# docker-compose.yml
-version: '3.8'
-
 services:
-  vk-music-bot:
+  bot:
     build: .
     container_name: vk-music-bot
-    restart: unless-stopped
     environment:
-      - INTERACTIVE=false
-      - TZ=Europe/Moscow
-    env_file:
-      - .env
-    volumes:
-      - ./logs:/app/logs
-
-  
-
-networks:
-  bot-network:
-    driver: bridge
+      - HEADLESS=true
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4

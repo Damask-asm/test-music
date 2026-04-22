@@ -1,267 +1,254 @@
 # bot_core.py
-import asyncio
-import json
 import random
-import aiohttp
-import re
-import uuid
-from datetime import datetime
+import time
+import os
+import tempfile
+import shutil
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.chrome.options import Options
+from fake_useragent import UserAgent
 
-from config import logger
-from utils import get_random_proxy, get_random_user_agent
+from config import logger, Settings
 
 class VKMusicBot:
-    def __init__(self, access_token: str, user_id: int, proxies: list = None):
-        self.access_token = access_token
-        self.user_id = user_id
+    def __init__(self, proxies: list = None):
         self.proxies = proxies if proxies is not None else []
-        self.working_proxies = []
-        self.failed_proxies = set()
-    
-    def get_random_proxy(self):
-        """Получить случайный прокси"""
-        if self.proxies:
-            available = [p for p in self.proxies if p not in self.failed_proxies]
-            if available:
-                proxy = random.choice(available)
-            else:
-                proxy = random.choice(self.proxies)
+        self.ua = UserAgent()
+        self.driver = None
+        self.temp_dirs = []
+
+    def _create_driver(self, proxy: str = None):
+        """Создать драйвер Chrome"""
+        chrome_options = Options()
+        
+        # Критические флаги для Docker
+        chrome_options.add_argument('--no-sandbox')
+        chrome_options.add_argument('--disable-dev-shm-usage')
+        chrome_options.add_argument('--disable-gpu')
+        chrome_options.add_argument('--disable-setuid-sandbox')
+        
+        # Флаги для стабильности
+        chrome_options.add_argument('--disable-software-rasterizer')
+        chrome_options.add_argument('--disable-features=VizDisplayCompositor')
+        
+        if Settings.HEADLESS:
+            chrome_options.add_argument('--headless=new')
+            chrome_options.add_argument('--window-size=1920,1080')
+        
+        # Создаем временную директорию
+        temp_dir = tempfile.mkdtemp(prefix='chrome_data_')
+        self.temp_dirs.append(temp_dir)
+        chrome_options.add_argument(f'--user-data-dir={temp_dir}')
+        
+        # User-Agent
+        chrome_options.add_argument(f'--user-agent={self.ua.random}')
+        
+        # Анти-детект
+        chrome_options.add_argument('--disable-blink-features=AutomationControlled')
+        chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
+        
+        if proxy:
+            chrome_options.add_argument(f'--proxy-server={proxy}')
+            logger.info(f"🔄 Используем прокси: {proxy[:50]}...")
+        
+        # Путь к Chrome
+        chrome_bin = os.environ.get('CHROME_BIN', '/usr/bin/google-chrome')
+        if not os.path.exists(chrome_bin):
+            chrome_bin = '/usr/bin/chromium-browser'
+        
+        if os.path.exists(chrome_bin):
+            chrome_options.binary_location = chrome_bin
+            logger.info(f"📍 Используем Chrome: {chrome_bin}")
+        else:
+            logger.error(f"❌ Chrome не найден по пути: {chrome_bin}")
+            raise Exception("Chrome binary not found")
+        
+        # Путь к ChromeDriver
+        chromedriver_path = os.environ.get('CHROMEDRIVER_PATH', '/usr/local/bin/chromedriver')
+        if not os.path.exists(chromedriver_path):
+            chromedriver_path = '/usr/bin/chromedriver'
+        
+        if os.path.exists(chromedriver_path):
+            logger.info(f"📍 Используем ChromeDriver: {chromedriver_path}")
+            service = Service(executable_path=chromedriver_path)
+        else:
+            logger.error(f"❌ ChromeDriver не найден по пути: {chromedriver_path}")
+            raise Exception("ChromeDriver not found")
+        
+        try:
+            driver = webdriver.Chrome(service=service, options=chrome_options)
+            driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            driver.set_page_load_timeout(30)
+            logger.info("✅ Драйвер Chrome успешно создан")
+            return driver
+        except Exception as e:
+            logger.error(f"❌ Ошибка создания драйвера: {e}")
+            raise
+
+    def _cleanup_temp_dirs(self):
+        for temp_dir in self.temp_dirs:
+            try:
+                if os.path.exists(temp_dir):
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+            except:
+                pass
+        self.temp_dirs = []
+
+    def _get_track_info_from_page(self):
+        try:
+            time.sleep(3)
+            title = "Unknown"
+            try:
+                title_elem = WebDriverWait(self.driver, 10).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, '[data-testid="AudioAudioPage_Title"]'))
+                )
+                title = title_elem.text.strip()
+            except:
+                try:
+                    title_elem = self.driver.find_element(By.CSS_SELECTOR, 'h1')
+                    title = title_elem.text.strip()
+                except:
+                    pass
             
-            proxy_clean = proxy.split('@')[-1] if '@' in proxy else proxy
-            logger.debug(f"Выбран прокси: {proxy_clean}")
-            return proxy
-        return None
+            artist = "Unknown"
+            try:
+                artist_elem = self.driver.find_element(By.CSS_SELECTOR, '[data-testid="MusicAudio_Author"] a')
+                artist = artist_elem.text.strip()
+            except:
+                pass
+            
+            duration = 180
+            try:
+                duration_elem = self.driver.find_element(By.CSS_SELECTOR, '.audio_page__duration')
+                duration_text = duration_elem.text.strip()
+                parts = duration_text.split(':')
+                if len(parts) == 2:
+                    duration = int(parts[0]) * 60 + int(parts[1])
+            except:
+                pass
+            
+            track_id = "unknown"
+            current_url = self.driver.current_url
+            if 'audio' in current_url:
+                import re
+                match = re.search(r'audio(-?\d+_\d+)', current_url)
+                if match:
+                    track_id = match.group(1)
+            
+            return {
+                "id": track_id,
+                "artist": artist,
+                "title": title,
+                "duration": duration
+            }
+        except Exception as e:
+            logger.error(f"Ошибка получения информации: {e}")
+            return None
     
-    def mark_proxy_failed(self, proxy: str):
-        """Пометить прокси как нерабочий"""
-        self.failed_proxies.add(proxy)
-        logger.debug(f"Прокси в черный список: {proxy[:50]}... (всего {len(self.failed_proxies)})")
+    def _click_play_button(self):
+        try:
+            play_selectors = [
+                '[data-testid="MusicAudio_TogglePlaying"]',
+                'button[aria-label="Слушать"]',
+                '.audio_page__play_button',
+            ]
+            
+            for selector in play_selectors:
+                try:
+                    play_btn = WebDriverWait(self.driver, 5).until(
+                        EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
+                    )
+                    play_btn.click()
+                    logger.info("▶️ Кнопка воспроизведения нажата")
+                    return True
+                except:
+                    continue
+            
+            logger.warning("⚠️ Кнопка воспроизведения не найдена")
+            return False
+        except Exception as e:
+            logger.error(f"Ошибка нажатия кнопки: {e}")
+            return False
+    
+    def _is_playing(self):
+        try:
+            is_playing = self.driver.execute_script("""
+                const audio = document.querySelector('audio');
+                return audio && !audio.paused;
+            """)
+            return is_playing
+        except:
+            return False
     
     async def get_track_info(self, track_url: str):
-        """Получить информацию о треке - ВСЕГДА БЕЗ ПРОКСИ"""
-        logger.info(f"🌐 Получаем информацию о треке БЕЗ прокси")
-        
-        headers = {
-            "User-Agent": get_random_user_agent(),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3",
-            "Host": "vk.com"
-        }
-        
-        connector = aiohttp.TCPConnector(ssl=False)
-        timeout = aiohttp.ClientTimeout(total=20)
+        logger.info(f"🌐 Загружаем страницу трека...")
+        self.driver = self._create_driver(proxy=None)
         
         try:
-            async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-                async with session.get(track_url, headers=headers, allow_redirects=True) as response:
-                    logger.info(f"HTTP Статус: {response.status}")
-                    
-                    if response.status == 200:
-                        html = await response.text()
-                        
-                        # ОТЛАДКА: сохраняем HTML
-                        with open('debug_track.html', 'w', encoding='utf-8') as f:
-                            f.write(html)
-                        logger.info("📝 HTML сохранен в debug_track.html")
-                        
-                        # Проверяем наличие ключевых элементов
-                        if 'data-testid="MusicAudio_Author"' in html:
-                            logger.info("✅ Найден data-testid='MusicAudio_Author'")
-                        if 'data-testid="AudioAudioPage_Title"' in html:
-                            logger.info("✅ Найден data-testid='AudioAudioPage_Title'")
-                        
-                        # Ищем исполнителя - несколько вариантов
-                        artist = "Unknown"
-                        
-                        # Вариант 1: ссылка внутри data-testid
-                        artist_match = re.search(r'data-testid="MusicAudio_Author"[^>]*>\s*<a[^>]*>([^<]+)</a>', html, re.DOTALL)
-                        if artist_match:
-                            artist = artist_match.group(1).strip()
-                            logger.info(f"DEBUG: artist found (variant 1): {artist}")
-                        
-                        # Вариант 2: span внутри data-testid
-                        if artist == "Unknown":
-                            artist_match = re.search(r'data-testid="MusicAudio_Author"[^>]*>.*?<span[^>]*>([^<]+)</span>', html, re.DOTALL)
-                            if artist_match:
-                                artist = artist_match.group(1).strip()
-                                logger.info(f"DEBUG: artist found (variant 2): {artist}")
-                        
-                        # Вариант 3: класс vkitAudioArtists__artist
-                        if artist == "Unknown":
-                            artist_match = re.search(r'class="[^"]*vkitAudioArtists__artist[^"]*"[^>]*>.*?<span[^>]*>([^<]+)</span>', html, re.DOTALL)
-                            if artist_match:
-                                artist = artist_match.group(1).strip()
-                                logger.info(f"DEBUG: artist found (variant 3): {artist}")
-                        
-                        # Ищем название трека
-                        track_name = "Unknown"
-                        
-                        # Вариант 1: data-testid
-                        title_div = re.search(r'data-testid="AudioAudioPage_Title"[^>]*>([^<]+)</div>', html)
-                        if title_div:
-                            track_name = title_div.group(1).strip()
-                            logger.info(f"DEBUG: title found (variant 1): {track_name}")
-                        
-                        # Вариант 2: с h2 внутри
-                        if track_name == "Unknown":
-                            title_div = re.search(r'data-testid="AudioAudioPage_Title"[^>]*>([^<]+)<h2', html)
-                            if title_div:
-                                track_name = title_div.group(1).strip()
-                                logger.info(f"DEBUG: title found (variant 2): {track_name}")
-                        
-                        # Вариант 3: из title страницы
-                        if track_name == "Unknown":
-                            title_match = re.search(r'<title>([^<]+)</title>', html)
-                            if title_match:
-                                page_title = title_match.group(1).strip()
-                                logger.info(f"DEBUG: page title: {page_title}")
-                                page_title = page_title.replace('ВКонтакте', '').replace('| VK', '').strip()
-                                
-                                # Пробуем разделить
-                                if ' - ' in page_title:
-                                    parts = page_title.split(' - ', 1)
-                                    if artist == "Unknown":
-                                        artist = parts[0].strip()
-                                    track_name = parts[1].strip()
-                                elif '—' in page_title:
-                                    parts = page_title.split('—', 1)
-                                    if artist == "Unknown":
-                                        artist = parts[0].strip()
-                                    track_name = parts[1].strip()
-                                else:
-                                    track_name = page_title
-                                logger.info(f"DEBUG: from title: artist={artist}, track={track_name}")
-                        
-                        # Если название все еще не найдено - ищем в JSON
-                        if track_name == "Unknown" or artist == "Unknown":
-                            # Ищем JSON с данными
-                            json_match = re.search(r'<script[^>]*type="application/json"[^>]*>([^<]+)</script>', html)
-                            if json_match:
-                                try:
-                                    data = json.loads(json_match.group(1))
-                                    logger.info(f"DEBUG: found JSON data")
-                                    # Рекурсивно ищем title и artist
-                                except:
-                                    pass
-                        
-                        # Длительность
-                        duration_match = re.search(r'"duration":(\d+)', html)
-                        duration = int(duration_match.group(1)) if duration_match else 180
-                        
-                        # ID трека из URL
-                        audio_id_match = re.search(r'audio(-?\d+_\d+)', track_url)
-                        track_id = audio_id_match.group(1) if audio_id_match else "unknown"
-                        
-                        # Очищаем от лишних пробелов
-                        artist = artist.strip()
-                        track_name = track_name.strip()
-                        
-                        # Если название содержит исполнителя - убираем
-                        if artist != "Unknown" and artist in track_name:
-                            track_name = track_name.replace(artist, '').strip()
-                            if track_name.startswith(('-', '—', '–')):
-                                track_name = track_name[1:].strip()
-                        
-                        logger.info(f"✅ Трек найден: {artist} - {track_name} (ID: {track_id})")
-                        return {
-                            "id": track_id,
-                            "artist": artist,
-                            "title": track_name,
-                            "duration": duration
-                        }
-                        
+            self.driver.get(track_url)
+            track_info = self._get_track_info_from_page()
+            if track_info:
+                logger.info(f"✅ Трек найден: {track_info['artist']} - {track_info['title']}")
+            return track_info
         except Exception as e:
-            logger.error(f"Ошибка получения информации о треке: {e}")
-            import traceback
-            traceback.print_exc()
-        
-        return None
-
-
-
-    async def send_stats(self, track_id: str, position: int, duration: int, player_id: str, use_proxy: bool = True):
-        """Отправить статистику прослушивания - ЧЕРЕЗ ПРОКСИ если use_proxy=True"""
-        url = "https://vk.com/al_audio.php"
-        
-        data = {
-            "act": "stats",
-            "al": "1",
-            "audio": track_id,
-            "duration": duration,
-            "position": position,
-            "listen_events": json.dumps([{
-                "t": position,
-                "type": "play",
-                "ts": int(datetime.now().timestamp() * 1000)
-            }]),
-            "player_init_id": player_id,
-            "ref": "audio_playlist",
-            "source": "direct",
-            "track_length": duration,
-            "user_id": self.user_id
-        }
-        
-        headers = {
-            "User-Agent": get_random_user_agent(),
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": "https://vk.com/audios",
-            "Content-Type": "application/x-www-form-urlencoded"
-        }
-        
-        # Используем прокси для статистики
-        proxy = self.get_random_proxy() if (use_proxy and self.proxies) else None
-        
-        try:
-            connector = aiohttp.TCPConnector(ssl=False)
-            timeout = aiohttp.ClientTimeout(total=10)
-            async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-                async with session.post(url, data=data, headers=headers, proxy=proxy, ssl=False) as response:
-                    if response.status == 200:
-                        logger.debug(f"✅ Stats sent (position={position})")
-                        return True
-                    else:
-                        logger.warning(f"Stats HTTP {response.status}")
-                        if proxy:
-                            self.mark_proxy_failed(proxy)
-                        return False
-        except Exception as e:
-            logger.debug(f"Stats error: {e}")
-            if proxy:
-                self.mark_proxy_failed(proxy)
-            return False
+            logger.error(f"Ошибка получения информации: {e}")
+            return None
+        finally:
+            if self.driver:
+                self.driver.quit()
+                self.driver = None
+            self._cleanup_temp_dirs()
     
     async def play_track(self, track_url: str, play_num: int, total: int):
-        """Воспроизвести трек"""
-        player_id = str(uuid.uuid4())
+        logger.info(f"🎵 [{play_num}/{total}] Запускаем прослушивание...")
         
-        logger.info(f"🎵 [{play_num}/{total}] Получаем информацию о треке...")
+        proxy = None
+        if self.proxies:
+            proxy = random.choice(self.proxies)
         
-        # Получаем информацию БЕЗ прокси
-        track = await self.get_track_info(track_url)
-        if not track:
-            logger.error(f"❌ [{play_num}/{total}] Не удалось получить информацию")
-            return False
+        self.driver = self._create_driver(proxy=proxy)
         
-        logger.info(f"📀 [{play_num}/{total}] {track['artist']} - {track['title']}")
-        
-        listen_time = min(track['duration'], random.randint(30, 60))
-        logger.info(f"⏱️ [{play_num}/{total}] Слушаем {listen_time} сек...")
-        
-        success_count = 0
-        for position in range(10, listen_time + 1, 10):
-            await asyncio.sleep(10)
-            # Отправляем статистику ЧЕРЕЗ ПРОКСИ
-            success = await self.send_stats(track['id'], position, track['duration'], player_id, use_proxy=True)
-            if success:
-                success_count += 1
-                logger.info(f"📈 [{play_num}/{total}] Прогресс: {position}/{track['duration']} сек")
-        
-        # Финальная статистика тоже через прокси
-        await self.send_stats(track['id'], listen_time, track['duration'], player_id, use_proxy=True)
-        
-        if success_count > 0:
-            logger.info(f"✅ [{play_num}/{total}] Прослушивание завершено! (отправлено {success_count} статусов)")
+        try:
+            self.driver.get(track_url)
+            time.sleep(3)
+            
+            track_info = self._get_track_info_from_page()
+            if not track_info:
+                logger.error(f"❌ [{play_num}/{total}] Не удалось получить информацию")
+                return False
+            
+            logger.info(f"📀 [{play_num}/{total}] {track_info['artist']} - {track_info['title']}")
+            
+            if not self._click_play_button():
+                logger.error(f"❌ [{play_num}/{total}] Не удалось запустить воспроизведение")
+                return False
+            
+            time.sleep(2)
+            
+            listen_time = random.randint(Settings.LISTEN_TIME_MIN, Settings.LISTEN_TIME_MAX)
+            listen_time = min(listen_time, track_info['duration'] if track_info['duration'] > 0 else 180)
+            
+            logger.info(f"⏱️ [{play_num}/{total}] Слушаем {listen_time} сек...")
+            
+            start_time = time.time()
+            while time.time() - start_time < listen_time:
+                time.sleep(5)
+                if not self._is_playing():
+                    logger.warning(f"⚠️ [{play_num}/{total}] Трек остановился")
+                    self._click_play_button()
+            
+            logger.info(f"✅ [{play_num}/{total}] Прослушивание завершено!")
             return True
-        else:
-            logger.warning(f"⚠️ [{play_num}/{total}] Статистика не отправлена")
+            
+        except Exception as e:
+            logger.error(f"❌ [{play_num}/{total}] Ошибка: {e}")
             return False
+        finally:
+            if self.driver:
+                self.driver.quit()
+                self.driver = None
+            self._cleanup_temp_dirs()

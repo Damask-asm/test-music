@@ -1,3 +1,4 @@
+# main.py
 import asyncio
 import random
 from config import Settings, validate_env, logger
@@ -6,7 +7,7 @@ from bot_core import VKMusicBot
 
 async def main():
     print("=" * 50)
-    print("🎵 VK MUSIC BOT")
+    print("🎵 VK MUSIC BOT (SELENIUM)")
     print("=" * 50)
     
     try:
@@ -16,7 +17,7 @@ async def main():
         return
     
     proxies = load_proxies()
-    bot = VKMusicBot(Settings.ACCESS_TOKEN, int(Settings.USER_ID), proxies)
+    bot = VKMusicBot(proxies)
     
     if bot.proxies:
         print(f"🌐 Загружено {len(bot.proxies)} прокси")
@@ -26,8 +27,20 @@ async def main():
     print(f"🎯 Трек: {Settings.TRACK_URL}")
     print(f"🔢 Прослушиваний: {Settings.PLAYS_COUNT}")
     print(f"⏱️ Задержка: {Settings.PLAY_DELAY} сек")
+    print(f"🎧 Время прослушивания: {Settings.LISTEN_TIME_MIN}-{Settings.LISTEN_TIME_MAX} сек")
     print("=" * 50)
     
+    # Сначала получаем информацию о треке (без прокси)
+    track_info = await bot.get_track_info(Settings.TRACK_URL)
+    if not track_info:
+        print("❌ Не удалось получить информацию о треке")
+        return
+    
+    print(f"\n📀 Трек: {track_info['artist']} - {track_info['title']}")
+    print(f"⏱️ Длительность: {track_info['duration']} сек")
+    print("=" * 50)
+    
+    # Запускаем прослушивания
     for i in range(Settings.PLAYS_COUNT):
         logger.info(f"\n{'='*40}")
         

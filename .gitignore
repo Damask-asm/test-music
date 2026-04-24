@@ -15,3 +15,4 @@ Thumbs.db
 dump.rdb
 .env
 bot_websocket.py
+reports/

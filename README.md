@@ -1,113 +1,84 @@
-# VK Music Bot
+# VK Music Playback QA Runner
 
-Python-бот для автоматизированного запуска прослушиваний трека VK Music через Camoufox anti-detect browser. Проект использует Playwright-совместимый API Camoufox, поддерживает fingerprint-rotation, humanized mouse movement, GeoIP-настройку под прокси и запуск в Docker.
+QA-инструмент для проверки открытия и воспроизведения трека VK Music через Camoufox. Каждый запуск явно помечает HTTP-трафик bot headers, чтобы тестовые сессии не маскировались под обычных пользователей.
 
-> Используйте проект только в рамках правил платформы и с учетом ограничений сервисов, с которыми он взаимодействует.
+## Что делает проект
 
-## Возможности
+- открывает заданный `TRACK_URL`;
+- запускает воспроизведение через Camoufox/Playwright;
+- проверяет наличие HTML audio и состояние воспроизведения;
+- поддерживает прокси как тестовые сетевые окружения;
+- меняет браузерный отпечаток через отдельные Camoufox-сессии;
+- пишет JSONL-отчет по каждой сессии;
+- всегда отправляет bot headers:
+  - `X-Bot-Traffic: true`
+  - `X-Bot-Purpose: qa-playback-test`
+  - `X-Bot-Product: vk-music-playback-runner`
+  - `X-Bot-Run-Id: <run_id>`
+  - `X-Bot-Session-Id: <session_id>`
 
-- открывает страницу трека VK Music через Camoufox;
-- получает базовую информацию о треке: исполнитель, название, длительность;
-- запускает заданное количество прослушиваний;
-- использует Camoufox fingerprint injection вместо обычного Chrome WebDriver;
-- поддерживает humanize-режим движения мыши;
-- может подстраивать geolocation, timezone и locale под прокси через `geoip`;
-- поддерживает список прокси;
-- запускается локально или через Docker Compose.
-
-## Структура проекта
-
-```text
-.
-├── bot/
-│   ├── main.py          # точка входа
-│   ├── bot_core.py      # Camoufox/Playwright-логика
-│   ├── config.py        # настройки из переменных окружения
-│   ├── utils.py         # загрузка и разбор прокси
-│   ├── proxy.txt        # список прокси, если используется
-│   └── logs/            # логи приложения
-├── docs/                # проектная документация
-├── Dockerfile           # образ с Python и Camoufox
-├── docker-compose.yml   # запуск контейнера
-├── requirements.txt     # Python-зависимости
-└── README.md
-```
-
-## Быстрый старт через Docker
-
-1. Создайте файл `.env` в корне проекта:
-
-   ```env
-   TRACK_URL=https://vk.com/audio-000000000_000000000
-   PLAYS_COUNT=5
-   PLAY_DELAY=60
-   LISTEN_TIME_MIN=30
-   LISTEN_TIME_MAX=60
-   CAMOUFOX_HEADLESS=virtual
-   CAMOUFOX_HUMANIZE=true
-   CAMOUFOX_GEOIP=true
-   CAMOUFOX_BLOCK_WEBRTC=true
-   ```
-
-2. Соберите образ:
-
-   ```bash
-   docker-compose build
-   ```
-
-3. Запустите бота:
-
-   ```bash
-   docker-compose up
-   ```
-
-## Локальный запуск
-
-Для локального запуска нужен Python 3.10+.
+## Быстрый старт
 
 ```bash
-python -m venv venv
-venv\Scripts\activate
 pip install -r requirements.txt
 python -m camoufox fetch
-python bot/main.py
+python -m bot check-config
+python -m bot run
 ```
 
-На Linux/macOS команда активации окружения будет отличаться:
+Docker:
 
 ```bash
-source venv/bin/activate
+docker-compose build
+docker-compose up
 ```
 
-## Настройки
+## CLI
 
-| Переменная | Обязательна | Значение по умолчанию | Описание |
-| --- | --- | --- | --- |
-| `TRACK_URL` | да | нет | ссылка на трек VK Music |
-| `PLAYS_COUNT` | нет | `5` | количество запусков прослушивания |
-| `PLAY_DELAY` | нет | `60` | базовая пауза между прослушиваниями в секундах |
-| `LISTEN_TIME_MIN` | нет | `30` | минимальное время прослушивания |
-| `LISTEN_TIME_MAX` | нет | `60` | максимальное время прослушивания |
-| `CAMOUFOX_HEADLESS` | нет | `false` | `true`, `false` или `virtual` для Linux/Xvfb |
-| `CAMOUFOX_HUMANIZE` | нет | `true` | включает humanized mouse movement |
-| `CAMOUFOX_GEOIP` | нет | `true` | подбирает geolocation/timezone/locale под IP прокси |
-| `CAMOUFOX_BLOCK_WEBRTC` | нет | `true` | блокирует WebRTC |
-| `CAMOUFOX_OS` | нет | пусто | ограничивает fingerprint OS: `windows`, `macos` или `linux` |
-| `PAGE_TIMEOUT` | нет | `30` | таймаут Playwright-операций в секундах |
-
-Подробнее: [docs/configuration.md](docs/configuration.md).
-
-## Прокси
-
-Файл `proxy.txt` читается относительно рабочей директории запуска. Формат:
-
-```text
-http://user:password@host:port
-http://host:port
-socks5://host:port
+```bash
+python -m bot run
+python -m bot check-config
+python -m bot validate-proxies
 ```
 
-Одна строка - один прокси. Пустые строки и строки с `#` игнорируются.
+Если команда не указана, используется `run`.
+
+## Основные настройки
+
+```env
+TRACK_URL=https://vk.com/audio-000000000_000000000
+PLAYS_COUNT=5
+PLAY_DELAY=60
+LISTEN_TIME_MIN=30
+LISTEN_TIME_MAX=60
+CONCURRENCY=1
+PROXY_FILE=bot/proxy.txt
+PROXY_STRATEGY=random
+RESULTS_DIR=reports
+BOT_TRAFFIC_HEADER=X-Bot-Traffic
+BOT_TRAFFIC_VALUE=true
+BOT_PURPOSE_HEADER=X-Bot-Purpose
+BOT_PURPOSE=qa-playback-test
+BOT_PRODUCT_HEADER=X-Bot-Product
+BOT_PRODUCT=vk-music-playback-runner
+BOT_RUN_ID_HEADER=X-Bot-Run-Id
+BOT_SESSION_ID_HEADER=X-Bot-Session-Id
+CAMOUFOX_HEADLESS=false
+CAMOUFOX_HUMANIZE=true
+CAMOUFOX_GEOIP=true
+CAMOUFOX_BLOCK_WEBRTC=true
+PAGE_TIMEOUT=30
+```
+
+`PROXY_STRATEGY`: `none`, `random`, `round_robin`.
+
+Прокси задаются в формате `http://user:password@host:port`, `http://host:port`, `host:port` или `socks5://host:port`.
+
+Bot headers полностью задаются через env-переменные `BOT_*_HEADER` и соответствующие значения. По умолчанию сохраняется явная маркировка QA/bot-трафика.
+
+## Отчеты
+
+Результаты пишутся в `reports/<run_id>.jsonl`. Каждая строка содержит `run_id`, `session_id`, `track_url`, proxy info, время запуска/завершения, статус, ошибку и сведения о треке.
 
 ## Документация
 
@@ -115,4 +86,3 @@ socks5://host:port
 - [Архитектура](docs/architecture.md)
 - [Конфигурация](docs/configuration.md)
 - [Запуск и эксплуатация](docs/deployment.md)
-

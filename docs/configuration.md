@@ -1,74 +1,44 @@
 # Конфигурация
 
-Настройки проекта задаются через переменные окружения. При локальном запуске они обычно хранятся в файле `.env` в корне проекта.
+Настройки читаются из `.env`.
 
-## Пример `.env`
-
-```env
-TRACK_URL=https://vk.com/audio-000000000_000000000
-PLAYS_COUNT=5
-PLAY_DELAY=60
-LISTEN_TIME_MIN=30
-LISTEN_TIME_MAX=60
-CAMOUFOX_HEADLESS=false
-CAMOUFOX_HUMANIZE=true
-CAMOUFOX_GEOIP=true
-CAMOUFOX_BLOCK_WEBRTC=true
-CAMOUFOX_OS=
-PAGE_TIMEOUT=30
-```
-
-## Переменные окружения
-
-| Переменная | Тип | По умолчанию | Описание |
-| --- | --- | --- | --- |
-| `TRACK_URL` | string | нет | URL трека VK Music. Обязательная переменная. |
-| `PLAYS_COUNT` | int | `5` | Количество прослушиваний. |
-| `PLAY_DELAY` | int | `60` | Базовая задержка между прослушиваниями в секундах. В коде к ней добавляется случайное смещение от `-10` до `30` секунд. |
-| `LISTEN_TIME_MIN` | int | `30` | Нижняя граница случайной длительности прослушивания. |
-| `LISTEN_TIME_MAX` | int | `60` | Верхняя граница случайной длительности прослушивания. |
-| `CAMOUFOX_HEADLESS` | bool/string | `false` | `true`, `false` или `virtual`. Для Docker/Linux рекомендуется `virtual`. |
-| `CAMOUFOX_HUMANIZE` | bool | `true` | Включает humanized mouse movement в Camoufox. |
-| `CAMOUFOX_GEOIP` | bool | `true` | При наличии прокси включает GeoIP-подстройку geolocation, timezone и locale. |
-| `CAMOUFOX_BLOCK_WEBRTC` | bool | `true` | Блокирует WebRTC. |
-| `CAMOUFOX_OS` | string | пусто | Ограничивает OS для fingerprint generation: `windows`, `macos` или `linux`. |
-| `PAGE_TIMEOUT` | int | `30` | Таймаут Playwright-операций в секундах. |
+| Переменная | По умолчанию | Описание |
+| --- | --- | --- |
+| `TRACK_URL` | нет | URL трека, обязательна |
+| `PLAYS_COUNT` | `5` | количество QA-сессий |
+| `PLAY_DELAY` | `60` | базовая задержка между сессиями |
+| `LISTEN_TIME_MIN` | `30` | минимальная длительность прослушивания |
+| `LISTEN_TIME_MAX` | `60` | максимальная длительность прослушивания |
+| `CONCURRENCY` | `1` | параллельные сессии |
+| `PROXY_FILE` | `proxy.txt` или `bot/proxy.txt` | файл прокси |
+| `PROXY_STRATEGY` | `random` | `none`, `random`, `round_robin` |
+| `RESULTS_DIR` | `reports` | папка JSONL-отчетов |
+| `RUN_ID` | auto UUID | идентификатор запуска |
+| `BOT_TRAFFIC_HEADER` | `X-Bot-Traffic` | имя header для bot traffic flag |
+| `BOT_TRAFFIC_VALUE` | `true` | значение bot traffic flag |
+| `BOT_PURPOSE_HEADER` | `X-Bot-Purpose` | имя header для назначения запуска |
+| `BOT_PURPOSE` | `qa-playback-test` | значение header `X-Bot-Purpose` |
+| `BOT_PRODUCT_HEADER` | `X-Bot-Product` | имя header для продукта |
+| `BOT_PRODUCT` | `vk-music-playback-runner` | значение header `X-Bot-Product` |
+| `BOT_RUN_ID_HEADER` | `X-Bot-Run-Id` | имя header для `run_id` |
+| `BOT_SESSION_ID_HEADER` | `X-Bot-Session-Id` | имя header для `session_id` |
+| `CAMOUFOX_HEADLESS` | `false` | `true`, `false` или `virtual` |
+| `CAMOUFOX_HUMANIZE` | `true` | humanized mouse movement |
+| `CAMOUFOX_GEOIP` | `true` | GeoIP-подстройка при прокси |
+| `CAMOUFOX_BLOCK_WEBRTC` | `true` | блокировка WebRTC |
+| `CAMOUFOX_OS` | пусто | `windows`, `macos`, `linux` |
+| `PAGE_TIMEOUT` | `30` | таймаут Playwright-операций |
+| `FAIL_ON_PLAYBACK_ERROR` | `false` | ненулевой exit code при failed-сессиях |
 
 ## Прокси
 
-Список прокси читается из файла, заданного в `Settings.PROXY_FILE`. Сейчас это:
-
-```python
-PROXY_FILE = Path("proxy.txt")
-```
-
-Формат файла:
+Формат `proxy.txt`:
 
 ```text
 http://user:password@host:port
 http://host:port
+host:port
 socks5://host:port
 ```
 
-Одна строка - один прокси. Пустые строки и строки, начинающиеся с `#`, игнорируются.
-
-Код преобразует URL прокси в формат Playwright:
-
-```python
-{
-    "server": "http://host:port",
-    "username": "user",
-    "password": "password"
-}
-```
-
-## Установка Camoufox
-
-После установки Python-зависимостей нужно скачать браузер:
-
-```bash
-python -m camoufox fetch
-```
-
-В Docker это выполняется на этапе сборки образа.
-
+Пустые строки и строки с `#` игнорируются. Формат `host:port` считается HTTP-прокси. При обычном `run` невалидные строки пропускаются с warning, а `validate-proxies` возвращает ошибку.

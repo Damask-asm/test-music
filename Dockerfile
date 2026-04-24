@@ -25,4 +25,4 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY . .
 
-CMD ["python", "-u", "bot/main.py"]
+CMD ["python", "-u", "-m", "bot", "run"]

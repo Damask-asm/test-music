@@ -2,8 +2,13 @@ services:
   bot:
     build: .
     container_name: vk-music-bot
+    env_file:
+      - .env
     environment:
-      - HEADLESS=true
+      - CAMOUFOX_HEADLESS=virtual
+      - CAMOUFOX_HUMANIZE=true
+      - CAMOUFOX_GEOIP=true
+      - CAMOUFOX_BLOCK_WEBRTC=true
     restart: unless-stopped
     dns:
       - 8.8.8.8

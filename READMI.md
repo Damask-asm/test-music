@@ -1,9 +1,4 @@
-### Шаги по развертыванию проекта
+# README
 
-1.  ```
-    docker-compose build
-    ```
-    
-2.  ```
-    docker-compose up
-    ```
+Основная документация проекта находится в [README.md](README.md).
+

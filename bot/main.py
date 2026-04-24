@@ -1,59 +1,63 @@
 # main.py
 import asyncio
 import random
-from config import Settings, validate_env, logger
-from utils import load_proxies
+
 from bot_core import VKMusicBot
+from config import Settings, logger, validate_env
+from utils import load_proxies
+
 
 async def main():
     print("=" * 50)
-    print("🎵 VK MUSIC BOT (SELENIUM)")
+    print("VK MUSIC BOT (CAMOUFOX)")
     print("=" * 50)
-    
+
     try:
         validate_env()
     except ValueError as e:
         print(e)
         return
-    
+
     proxies = load_proxies()
     bot = VKMusicBot(proxies)
-    
+
     if bot.proxies:
-        print(f"🌐 Загружено {len(bot.proxies)} прокси")
+        print(f"Loaded proxies: {len(bot.proxies)}")
     else:
-        print("⚠️ Работаем без прокси")
-    
-    print(f"🎯 Трек: {Settings.TRACK_URL}")
-    print(f"🔢 Прослушиваний: {Settings.PLAYS_COUNT}")
-    print(f"⏱️ Задержка: {Settings.PLAY_DELAY} сек")
-    print(f"🎧 Время прослушивания: {Settings.LISTEN_TIME_MIN}-{Settings.LISTEN_TIME_MAX} сек")
+        print("Running without proxies")
+
+    print(f"Track: {Settings.TRACK_URL}")
+    print(f"Plays: {Settings.PLAYS_COUNT}")
+    print(f"Delay: {Settings.PLAY_DELAY} sec")
+    print(f"Listen time: {Settings.LISTEN_TIME_MIN}-{Settings.LISTEN_TIME_MAX} sec")
+    print(f"Camoufox headless: {Settings.CAMOUFOX_HEADLESS}")
+    print(f"Camoufox humanize: {Settings.CAMOUFOX_HUMANIZE}")
+    print(f"Camoufox geoip: {Settings.CAMOUFOX_GEOIP}")
     print("=" * 50)
-    
-    # Сначала получаем информацию о треке (без прокси)
+
     track_info = await bot.get_track_info(Settings.TRACK_URL)
     if not track_info:
-        print("❌ Не удалось получить информацию о треке")
+        print("Failed to get track info")
         return
-    
-    print(f"\n📀 Трек: {track_info['artist']} - {track_info['title']}")
-    print(f"⏱️ Длительность: {track_info['duration']} сек")
+
+    print(f"\nTrack: {track_info['artist']} - {track_info['title']}")
+    print(f"Duration: {track_info['duration']} sec")
     print("=" * 50)
-    
-    # Запускаем прослушивания
+
     for i in range(Settings.PLAYS_COUNT):
-        logger.info(f"\n{'='*40}")
-        
-        success = await bot.play_track(Settings.TRACK_URL, i+1, Settings.PLAYS_COUNT)
-        
+        logger.info("\n%s", "=" * 40)
+
+        await bot.play_track(Settings.TRACK_URL, i + 1, Settings.PLAYS_COUNT)
+
         if i < Settings.PLAYS_COUNT - 1:
             wait_time = Settings.PLAY_DELAY + random.randint(-10, 30)
-            logger.info(f"⏳ Ждем {wait_time} сек...")
+            logger.info("Waiting %s sec", wait_time)
             await asyncio.sleep(wait_time)
-    
+
     print("\n" + "=" * 50)
-    print("🏁 ГОТОВО!")
+    print("DONE")
     print("=" * 50)
+
 
 if __name__ == "__main__":
     asyncio.run(main())

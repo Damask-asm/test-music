@@ -1,5 +1,5 @@
-selenium==4.15.0
-fake-useragent==1.4.0
+camoufox[geoip]
+playwright
 python-dotenv==1.0.0
 requests==2.31.0
 aiofiles==23.2.1

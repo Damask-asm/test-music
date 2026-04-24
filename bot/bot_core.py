@@ -1,254 +1,224 @@
 # bot_core.py
+import asyncio
 import random
-import time
-import os
-import tempfile
-import shutil
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.chrome.options import Options
-from fake_useragent import UserAgent
+from typing import Any
 
-from config import logger, Settings
+from camoufox.async_api import AsyncCamoufox
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from config import Settings, logger
+from utils import parse_proxy
+
 
 class VKMusicBot:
-    def __init__(self, proxies: list = None):
+    def __init__(self, proxies: list[str] | None = None):
         self.proxies = proxies if proxies is not None else []
-        self.ua = UserAgent()
-        self.driver = None
-        self.temp_dirs = []
 
-    def _create_driver(self, proxy: str = None):
-        """Создать драйвер Chrome"""
-        chrome_options = Options()
-        
-        # Критические флаги для Docker
-        chrome_options.add_argument('--no-sandbox')
-        chrome_options.add_argument('--disable-dev-shm-usage')
-        chrome_options.add_argument('--disable-gpu')
-        chrome_options.add_argument('--disable-setuid-sandbox')
-        
-        # Флаги для стабильности
-        chrome_options.add_argument('--disable-software-rasterizer')
-        chrome_options.add_argument('--disable-features=VizDisplayCompositor')
-        
-        if Settings.HEADLESS:
-            chrome_options.add_argument('--headless=new')
-            chrome_options.add_argument('--window-size=1920,1080')
-        
-        # Создаем временную директорию
-        temp_dir = tempfile.mkdtemp(prefix='chrome_data_')
-        self.temp_dirs.append(temp_dir)
-        chrome_options.add_argument(f'--user-data-dir={temp_dir}')
-        
-        # User-Agent
-        chrome_options.add_argument(f'--user-agent={self.ua.random}')
-        
-        # Анти-детект
-        chrome_options.add_argument('--disable-blink-features=AutomationControlled')
-        chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        
+    def _build_browser_options(self, proxy: str | None = None) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "headless": Settings.CAMOUFOX_HEADLESS,
+            "humanize": Settings.CAMOUFOX_HUMANIZE,
+            "block_webrtc": Settings.CAMOUFOX_BLOCK_WEBRTC,
+        }
+
+        if Settings.CAMOUFOX_OS:
+            options["os"] = Settings.CAMOUFOX_OS
+
         if proxy:
-            chrome_options.add_argument(f'--proxy-server={proxy}')
-            logger.info(f"🔄 Используем прокси: {proxy[:50]}...")
-        
-        # Путь к Chrome
-        chrome_bin = os.environ.get('CHROME_BIN', '/usr/bin/google-chrome')
-        if not os.path.exists(chrome_bin):
-            chrome_bin = '/usr/bin/chromium-browser'
-        
-        if os.path.exists(chrome_bin):
-            chrome_options.binary_location = chrome_bin
-            logger.info(f"📍 Используем Chrome: {chrome_bin}")
-        else:
-            logger.error(f"❌ Chrome не найден по пути: {chrome_bin}")
-            raise Exception("Chrome binary not found")
-        
-        # Путь к ChromeDriver
-        chromedriver_path = os.environ.get('CHROMEDRIVER_PATH', '/usr/local/bin/chromedriver')
-        if not os.path.exists(chromedriver_path):
-            chromedriver_path = '/usr/bin/chromedriver'
-        
-        if os.path.exists(chromedriver_path):
-            logger.info(f"📍 Используем ChromeDriver: {chromedriver_path}")
-            service = Service(executable_path=chromedriver_path)
-        else:
-            logger.error(f"❌ ChromeDriver не найден по пути: {chromedriver_path}")
-            raise Exception("ChromeDriver not found")
-        
-        try:
-            driver = webdriver.Chrome(service=service, options=chrome_options)
-            driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-            driver.set_page_load_timeout(30)
-            logger.info("✅ Драйвер Chrome успешно создан")
-            return driver
-        except Exception as e:
-            logger.error(f"❌ Ошибка создания драйвера: {e}")
-            raise
+            proxy_config = parse_proxy(proxy)
+            options["proxy"] = proxy_config
+            if Settings.CAMOUFOX_GEOIP:
+                options["geoip"] = True
+            logger.info("Using proxy: %s", proxy_config["server"])
 
-    def _cleanup_temp_dirs(self):
-        for temp_dir in self.temp_dirs:
-            try:
-                if os.path.exists(temp_dir):
-                    shutil.rmtree(temp_dir, ignore_errors=True)
-            except:
-                pass
-        self.temp_dirs = []
+        return options
 
-    def _get_track_info_from_page(self):
-        try:
-            time.sleep(3)
-            title = "Unknown"
+    async def _new_page(self, browser):
+        page = await browser.new_page()
+        page.set_default_timeout(Settings.PAGE_TIMEOUT * 1000)
+        page.set_default_navigation_timeout(Settings.PAGE_TIMEOUT * 1000)
+        return page
+
+    async def _get_track_info_from_page(self, page):
+        await page.wait_for_timeout(3000)
+
+        title = await self._first_text(
+            page,
+            [
+                '[data-testid="AudioAudioPage_Title"]',
+                "h1",
+            ],
+        )
+
+        artist = await self._first_text(
+            page,
+            [
+                '[data-testid="MusicAudio_Author"] a',
+                '[data-testid="MusicAudio_Author"]',
+            ],
+        )
+
+        duration = 180
+        duration_text = await self._first_text(
+            page,
+            [
+                ".audio_page__duration",
+                '[data-testid="AudioDuration"]',
+            ],
+            timeout=3000,
+        )
+        if duration_text:
+            duration = self._duration_to_seconds(duration_text)
+
+        track_id = "unknown"
+        current_url = page.url
+        if "audio" in current_url:
+            import re
+
+            match = re.search(r"audio(-?\d+_\d+)", current_url)
+            if match:
+                track_id = match.group(1)
+
+        return {
+            "id": track_id,
+            "artist": artist or "Unknown",
+            "title": title or "Unknown",
+            "duration": duration,
+        }
+
+    async def _first_text(self, page, selectors: list[str], timeout: int = 10000) -> str | None:
+        for selector in selectors:
+            locator = page.locator(selector).first
             try:
-                title_elem = WebDriverWait(self.driver, 10).until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, '[data-testid="AudioAudioPage_Title"]'))
+                await locator.wait_for(state="visible", timeout=timeout)
+                text = await locator.inner_text(timeout=timeout)
+                text = text.strip()
+                if text:
+                    return text
+            except PlaywrightTimeoutError:
+                continue
+            except Exception:
+                continue
+        return None
+
+    def _duration_to_seconds(self, value: str) -> int:
+        try:
+            parts = [int(part) for part in value.strip().split(":")]
+            if len(parts) == 2:
+                return parts[0] * 60 + parts[1]
+            if len(parts) == 3:
+                return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        except ValueError:
+            pass
+        return 180
+
+    async def _click_play_button(self, page) -> bool:
+        selectors = [
+            '[data-testid="MusicAudio_TogglePlaying"]',
+            'button[aria-label="Слушать"]',
+            'button[aria-label="Play"]',
+            ".audio_page__play_button",
+        ]
+
+        for selector in selectors:
+            locator = page.locator(selector).first
+            try:
+                await locator.wait_for(state="visible", timeout=5000)
+                await locator.click(timeout=5000)
+                logger.info("Play button clicked")
+                return True
+            except PlaywrightTimeoutError:
+                continue
+            except Exception:
+                continue
+
+        logger.warning("Play button was not found")
+        return False
+
+    async def _is_playing(self, page) -> bool:
+        try:
+            return bool(
+                await page.evaluate(
+                    """
+                    () => {
+                        const audio = document.querySelector('audio');
+                        return Boolean(audio && !audio.paused);
+                    }
+                    """
                 )
-                title = title_elem.text.strip()
-            except:
-                try:
-                    title_elem = self.driver.find_element(By.CSS_SELECTOR, 'h1')
-                    title = title_elem.text.strip()
-                except:
-                    pass
-            
-            artist = "Unknown"
-            try:
-                artist_elem = self.driver.find_element(By.CSS_SELECTOR, '[data-testid="MusicAudio_Author"] a')
-                artist = artist_elem.text.strip()
-            except:
-                pass
-            
-            duration = 180
-            try:
-                duration_elem = self.driver.find_element(By.CSS_SELECTOR, '.audio_page__duration')
-                duration_text = duration_elem.text.strip()
-                parts = duration_text.split(':')
-                if len(parts) == 2:
-                    duration = int(parts[0]) * 60 + int(parts[1])
-            except:
-                pass
-            
-            track_id = "unknown"
-            current_url = self.driver.current_url
-            if 'audio' in current_url:
-                import re
-                match = re.search(r'audio(-?\d+_\d+)', current_url)
-                if match:
-                    track_id = match.group(1)
-            
-            return {
-                "id": track_id,
-                "artist": artist,
-                "title": title,
-                "duration": duration
-            }
-        except Exception as e:
-            logger.error(f"Ошибка получения информации: {e}")
-            return None
-    
-    def _click_play_button(self):
-        try:
-            play_selectors = [
-                '[data-testid="MusicAudio_TogglePlaying"]',
-                'button[aria-label="Слушать"]',
-                '.audio_page__play_button',
-            ]
-            
-            for selector in play_selectors:
-                try:
-                    play_btn = WebDriverWait(self.driver, 5).until(
-                        EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
-                    )
-                    play_btn.click()
-                    logger.info("▶️ Кнопка воспроизведения нажата")
-                    return True
-                except:
-                    continue
-            
-            logger.warning("⚠️ Кнопка воспроизведения не найдена")
+            )
+        except Exception:
             return False
-        except Exception as e:
-            logger.error(f"Ошибка нажатия кнопки: {e}")
-            return False
-    
-    def _is_playing(self):
-        try:
-            is_playing = self.driver.execute_script("""
-                const audio = document.querySelector('audio');
-                return audio && !audio.paused;
-            """)
-            return is_playing
-        except:
-            return False
-    
+
     async def get_track_info(self, track_url: str):
-        logger.info(f"🌐 Загружаем страницу трека...")
-        self.driver = self._create_driver(proxy=None)
-        
+        logger.info("Loading track page")
+
         try:
-            self.driver.get(track_url)
-            track_info = self._get_track_info_from_page()
-            if track_info:
-                logger.info(f"✅ Трек найден: {track_info['artist']} - {track_info['title']}")
-            return track_info
+            async with AsyncCamoufox(**self._build_browser_options()) as browser:
+                page = await self._new_page(browser)
+                await page.goto(track_url, wait_until="domcontentloaded")
+                track_info = await self._get_track_info_from_page(page)
+                logger.info(
+                    "Track found: %s - %s",
+                    track_info["artist"],
+                    track_info["title"],
+                )
+                return track_info
         except Exception as e:
-            logger.error(f"Ошибка получения информации: {e}")
+            logger.error("Failed to get track info: %s", e)
             return None
-        finally:
-            if self.driver:
-                self.driver.quit()
-                self.driver = None
-            self._cleanup_temp_dirs()
-    
+
     async def play_track(self, track_url: str, play_num: int, total: int):
-        logger.info(f"🎵 [{play_num}/{total}] Запускаем прослушивание...")
-        
-        proxy = None
-        if self.proxies:
-            proxy = random.choice(self.proxies)
-        
-        self.driver = self._create_driver(proxy=proxy)
-        
+        logger.info("[%s/%s] Starting playback", play_num, total)
+
+        proxy = random.choice(self.proxies) if self.proxies else None
+
         try:
-            self.driver.get(track_url)
-            time.sleep(3)
-            
-            track_info = self._get_track_info_from_page()
-            if not track_info:
-                logger.error(f"❌ [{play_num}/{total}] Не удалось получить информацию")
-                return False
-            
-            logger.info(f"📀 [{play_num}/{total}] {track_info['artist']} - {track_info['title']}")
-            
-            if not self._click_play_button():
-                logger.error(f"❌ [{play_num}/{total}] Не удалось запустить воспроизведение")
-                return False
-            
-            time.sleep(2)
-            
-            listen_time = random.randint(Settings.LISTEN_TIME_MIN, Settings.LISTEN_TIME_MAX)
-            listen_time = min(listen_time, track_info['duration'] if track_info['duration'] > 0 else 180)
-            
-            logger.info(f"⏱️ [{play_num}/{total}] Слушаем {listen_time} сек...")
-            
-            start_time = time.time()
-            while time.time() - start_time < listen_time:
-                time.sleep(5)
-                if not self._is_playing():
-                    logger.warning(f"⚠️ [{play_num}/{total}] Трек остановился")
-                    self._click_play_button()
-            
-            logger.info(f"✅ [{play_num}/{total}] Прослушивание завершено!")
-            return True
-            
+            async with AsyncCamoufox(**self._build_browser_options(proxy=proxy)) as browser:
+                page = await self._new_page(browser)
+                await page.goto(track_url, wait_until="domcontentloaded")
+                await page.wait_for_timeout(3000)
+
+                track_info = await self._get_track_info_from_page(page)
+                if not track_info:
+                    logger.error("[%s/%s] Failed to read track info", play_num, total)
+                    return False
+
+                logger.info(
+                    "[%s/%s] %s - %s",
+                    play_num,
+                    total,
+                    track_info["artist"],
+                    track_info["title"],
+                )
+
+                if not await self._click_play_button(page):
+                    logger.error("[%s/%s] Failed to start playback", play_num, total)
+                    return False
+
+                await page.wait_for_timeout(2000)
+
+                listen_time = random.randint(
+                    Settings.LISTEN_TIME_MIN,
+                    Settings.LISTEN_TIME_MAX,
+                )
+                listen_time = min(
+                    listen_time,
+                    track_info["duration"] if track_info["duration"] > 0 else 180,
+                )
+
+                logger.info("[%s/%s] Listening for %s sec", play_num, total, listen_time)
+
+                start_time = asyncio.get_running_loop().time()
+                while asyncio.get_running_loop().time() - start_time < listen_time:
+                    await asyncio.sleep(5)
+                    if not await self._is_playing(page):
+                        logger.warning("[%s/%s] Track stopped, retrying", play_num, total)
+                        await self._click_play_button(page)
+
+                logger.info("[%s/%s] Playback finished", play_num, total)
+                return True
+
         except Exception as e:
-            logger.error(f"❌ [{play_num}/{total}] Ошибка: {e}")
+            logger.error("[%s/%s] Playback error: %s", play_num, total, e)
             return False
-        finally:
-            if self.driver:
-                self.driver.quit()
-                self.driver = None
-            self._cleanup_temp_dirs()

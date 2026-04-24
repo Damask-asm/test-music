@@ -12,6 +12,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+def _parse_camoufox_headless(value: str):
+    normalized = value.lower()
+    if normalized == "virtual":
+        return "virtual"
+    return normalized == "true"
+
+
 class Settings:
     TRACK_URL = os.getenv("TRACK_URL", "")
     PLAYS_COUNT = int(os.getenv("PLAYS_COUNT", "5"))
@@ -19,7 +27,12 @@ class Settings:
     LISTEN_TIME_MIN = int(os.getenv("LISTEN_TIME_MIN", "30"))
     LISTEN_TIME_MAX = int(os.getenv("LISTEN_TIME_MAX", "60"))
     PROXY_FILE = Path("proxy.txt")
-    HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
+    CAMOUFOX_HEADLESS = _parse_camoufox_headless(os.getenv("CAMOUFOX_HEADLESS", os.getenv("HEADLESS", "false")))
+    CAMOUFOX_HUMANIZE = os.getenv("CAMOUFOX_HUMANIZE", "true").lower() == "true"
+    CAMOUFOX_GEOIP = os.getenv("CAMOUFOX_GEOIP", "true").lower() == "true"
+    CAMOUFOX_BLOCK_WEBRTC = os.getenv("CAMOUFOX_BLOCK_WEBRTC", "true").lower() == "true"
+    CAMOUFOX_OS = os.getenv("CAMOUFOX_OS", "")
+    PAGE_TIMEOUT = int(os.getenv("PAGE_TIMEOUT", "30"))
 
 def validate_env():
     if not Settings.TRACK_URL:
